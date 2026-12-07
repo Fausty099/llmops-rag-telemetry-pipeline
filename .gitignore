@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Data files (keep folder structure via .gitkeep, ignore generated data)
+data/raw/*
+data/bronze/*
+data/quarantine/*
+data/silver/*
+data/gold/*
+!data/**/.gitkeep
+
+# Environment & OS
+.env
+.DS_Store

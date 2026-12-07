@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llmops-rag-telemetry-pipeline"
+version = "0.1.0"
+description = "Medallion-architecture data engineering pipeline for auditing LLM & RAG telemetry logs."
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.7.0",
+    "duckdb>=1.0.0",
+    "pyarrow>=16.0.0",
+    "pandas>=2.2.0",
+    "streamlit>=1.36.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
