@@ -1,5 +1,7 @@
 # LLMOps & RAG Telemetry Audit Pipeline
 
+![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)
+
 ![CI](https://github.com/Fausty099/llmops-rag-telemetry-pipeline/actions/workflows/ci.yml/badge.svg)
 
 A containerized, Medallion-architecture data engineering pipeline that ingests raw, messy RAG (Retrieval-Augmented Generation) telemetry logs, enforces **Pydantic v2** data contracts, isolates malformed payloads in a **Quarantine dead-letter queue (DLQ)**, redacts **PII**, and builds **DuckDB** analytical marts alongside a clean evaluation dataset and an interactive **Streamlit** audit dashboard.
