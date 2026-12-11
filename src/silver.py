@@ -8,6 +8,8 @@ from pathlib import Path
 import pandas as pd
 from pydantic import ValidationError
 
+from src.adapters import normalize_event
+from src.adapters.base import AdapterError
 from src.contracts import RAGTelemetryEvent
 from src.pii_redactor import redact_pii
 
@@ -73,16 +75,22 @@ def run_silver(
                 stats["quarantined"] += 1
                 continue
 
-            # 2. Pydantic Data Contract validation
+            # 2. Source normalization and Pydantic data contract validation
             try:
-                event = RAGTelemetryEvent.model_validate(parsed)
-            except ValidationError as exc:
+                event = RAGTelemetryEvent.model_validate(normalize_event(parsed))
+            except (AdapterError, ValidationError) as exc:
+                if isinstance(exc, AdapterError):
+                    error_type = "adapter_error"
+                    error_detail = str(exc)
+                else:
+                    error_type = "contract_violation"
+                    error_detail = exc.errors(include_url=False)
                 quarantine_rows.append(
                     {
                         "_batch_id": envelope["_batch_id"],
                         "_line_number": envelope["_line_number"],
-                        "error_type": "contract_violation",
-                        "error_detail": exc.errors(include_url=False),
+                        "error_type": error_type,
+                        "error_detail": error_detail,
                         "raw_payload": raw_payload,
                     }
                 )
