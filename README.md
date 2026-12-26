@@ -15,6 +15,7 @@ A containerized, Medallion-architecture data engineering pipeline that ingests r
 flowchart TD
     A[Raw RAG Logs<br/>data/raw/*.jsonl] --> B[Bronze Layer<br/>src/bronze.py<br/>Immutable JSONL + Lineage Metadata]
     B --> C{JSON Parsing, Source Normalization<br/>& Pydantic v2 Validation}
+
     C -->|Invalid JSON / Adapter Error / Schema Violation| D[Quarantine DLQ<br/>data/quarantine/*.jsonl<br/>Error Diagnostics + Raw Payload]
     C -->|Valid Event| E[Silver Layer<br/>src/silver.py<br/>UTC Normalization + Deduplication<br/>PII Redaction + Cost Enrichment]
     E --> F[(Silver Parquet<br/>data/silver/*.parquet)]
