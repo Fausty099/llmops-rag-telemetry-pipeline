@@ -1,5 +1,6 @@
 # LLMOps & RAG Telemetry Audit Pipeline
 
+
 ![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)
 
 ![CI](https://github.com/Fausty099/llmops-rag-telemetry-pipeline/actions/workflows/ci.yml/badge.svg)
