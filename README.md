@@ -180,3 +180,6 @@ pytest -v
 ## Tech Stack
 
 **Python 3.10+**, **Pydantic v2**,  **PyArrow / Parquet**, **DuckDB**,  **Pandas**, **Streamlit**, **Docker**, **Pytest**, **Ruff**, **GitHub Actions**
+
+
+
