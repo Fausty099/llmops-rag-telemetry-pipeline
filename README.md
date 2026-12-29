@@ -1,157 +1,212 @@
-=== LLMOps & RAG Telemetry Audit Pipeline ===
-Contributors: Fausty099
-Tags: llmops, rag, telemetry, medallion-architecture, pydantic, duckdb, parquet, streamlit, docker
-Requires at least: Python 3.10
-Tested up to: Python 3.12
-Stable tag: 1.0.0
-License: MIT
-
-== Description ==
-
-A containerized, Medallion-architecture data engineering pipeline that ingests raw, messy RAG (Retrieval-Augmented Generation) telemetry logs, enforces Pydantic v2 data contracts, isolates malformed payloads in a Quarantine dead-letter queue (DLQ), redacts PII, and builds DuckDB analytical marts alongside a clean evaluation dataset and an interactive Streamlit audit dashboard.
-
-Tech Stack: Python 3.10+, Pydantic v2, PyArrow / Parquet, DuckDB, Pandas, Streamlit, Docker, Pytest, Ruff, GitHub Actions.
-
-= End-to-End Pipeline Flow =
-
-1. Raw RAG Logs (`data/raw/*.jsonl`) enter the Bronze Layer (`src/bronze.py`) as immutable JSONL stamped with lineage metadata.
-2. Records undergo JSON parsing, source normalization, and Pydantic v2 validation.
-3. Invalid JSON, adapter errors, and schema violations route to the Quarantine DLQ (`data/quarantine/*.jsonl`) with error diagnostics and the raw payload.
-4. Valid events move to the Silver Layer (`src/silver.py`) for UTC normalization, deduplication, PII redaction, and cost enrichment, writing to Silver Parquet (`data/silver/*.parquet`).
-5. The Gold Layer (`src/gold.py`) executes DuckDB analytical SQL to populate the DuckDB Warehouse (`llmops_warehouse.duckdb` — Cost, Latency, RAG & PII marts) and export a PII-free, high-confidence evaluation dataset (`data/gold/eval_dataset.jsonl`).
-6. The Streamlit Audit UI (`src/app.py` on Port 8501) reads from the DuckDB Warehouse, Quarantine DLQ, and Clean Eval Dataset.
-
-== Architecture Breakdown ==
-
-= Bronze (JSONL) =
-* Immutable raw archive stamped with `_batch_id`, `_ingested_at`, and `_line_number` for full replayability. Never drops malformed records.
-
-= Quarantine / DLQ (JSONL) =
-* Isolates malformed JSON, adapter errors, and Pydantic contract violations with error details and the original payload.
-
-= Silver (Parquet) =
-* Normalizes LiteLLM logs, validates the canonical schema, normalizes timestamps to UTC, deduplicates `request_id` retries, scrubs PII, and estimates token spend from `config/model_pricing.json`.
-
-= Gold (DuckDB + JSONL) =
-* Builds SQL analytical marts (`gold_model_cost_latency`, `gold_rag_quality_audit`, `gold_pii_audit`) and exports a PII-free `eval_dataset.jsonl` for ML evaluation or fine-tuning.
-
-== Sample Run Results (1,045 Raw Events) ==
-
-* Bronze ingested: 1,045 records
-* Silver written (Parquet): 955 valid, deduplicated records
-* Duplicates dropped: 43 upstream retry events
-* Quarantined (DLQ): 47 malformed or contract-violating records
-* PII leaks redacted: 151 prompts/responses scrubbed
-* Gold eval export: 192 clean, high-confidence records (`had_pii = FALSE`, `thumbs_up`, `avg_similarity_score >= 0.75`)
-
-= Model Cost & Latency (`gold_model_cost_latency`) =
-
-* gpt-4o: 253 requests | 339,597 tokens | $1.5128 total cost | 2,247.59 ms avg latency | 3,925.50 ms p95 latency
-* claude-3-5-sonnet: 169 requests | 219,960 tokens | $1.3792 total cost | 2,280.40 ms avg latency | 3,969.52 ms p95 latency
-* gpt-4o-mini: 331 requests | 451,885 tokens | $0.1191 total cost | 2,231.47 ms avg latency | 3,951.18 ms p95 latency
-* gemini-2.5-flash: 202 requests | 270,434 tokens | $0.0719 total cost | 2,415.50 ms avg latency | 4,023.85 ms p95 latency
-
-= RAG Retrieval Quality vs. User Feedback (`gold_rag_quality_audit`) =
-
-* High Similarity (>= 0.62): 605 requests | 0.7912 mean similarity | 353 thumbs up | 53 thumbs down | 8.76% thumbs-down rate
-* Low Similarity (< 0.62): 350 requests | 0.5357 mean similarity | 37 thumbs up | 202 thumbs down | 57.71% thumbs-down rate
-
-== Installation ==
-
-= Prerequisites =
-
-* Python 3.10+ (for local execution)
-* Docker (optional, for containerized execution)
-
-= 1. Clone & Install Locally =
-
-    git clone https://github.com/Fausty099/llmops-rag-telemetry-pipeline.git
-    cd llmops-rag-telemetry-pipeline
-    pip install -e ".[dev]"
-
-= 2. Run the CLI Pipeline =
-
-Run the full end-to-end orchestrator (Generate -> Bronze -> Silver -> Gold):
-
-    python -m src.pipeline
-
-Or run individual stages step-by-step:
-
-    python -m src.generate_logs   # Generate synthetic messy JSONL logs
-    python -m src.bronze          # Archive raw logs with lineage metadata
-    python -m src.silver          # Validate, quarantine, deduplicate, redact PII, write Parquet
-    python -m src.gold            # Build DuckDB marts and export clean eval JSONL
-
-= 3. Launch the Interactive Streamlit Dashboard =
-
-    streamlit run src/app.py
-
-Open `http://localhost:8501` in your browser and click "Run Pipeline" in the sidebar to refresh the DuckDB marts and inspect Cost/Latency, RAG Quality, PII Leakage, and Quarantine DLQ records.
-
-= 4. Run with Docker =
-
-    # Build the Docker image
-    docker build -t llmops-rag-pipeline .
-
-    # Launch the Streamlit dashboard on port 8501
-    docker run --rm -p 8501:8501 llmops-rag-pipeline
-
-    # Or run the headless CLI pipeline inside the container
-    docker run --rm llmops-rag-pipeline python -m src.pipeline
-
-= 5. Customize Model Pricing =
-
-Token rates are externalized in `config/model_pricing.json`. Update or add models there without modifying any pipeline code.
-
-= 6. Ingest LiteLLM Proxy Logs =
-
-Save one LiteLLM standard logging payload per line in `data/raw/rag_telemetry_raw.jsonl`. This file can also contain canonical RAG telemetry events. Supply `id` (or `request_id`), `model`, `startTime`, `endTime`, `prompt_tokens`, and `completion_tokens`. Silver recognizes the LiteLLM timing and identity fields automatically. You can also set `"source": "litellm"` on a proxy record.
-
-The adapter uses `startTime` as the event timestamp and calculates latency in milliseconds from both timestamps. It extracts chat text from `messages` and `response`, defaults unlogged text to empty strings, and uses `anonymous` when neither an end-user nor a proxy user ID is available. Events without retrieval metadata get `top_k=1`, `chunks_retrieved=0`, and `avg_similarity_score=0.0`. Include `retrieval` and `feedback` when your export has those values.
-
-Run the individual stages to process your export (the full demo command regenerates the raw file):
-
-    python -m src.bronze
-    python -m src.silver
-    python -m src.gold
-
-= 7. Lint & Test =
-
-    ruff check src tests
-    pytest -v
-
-== Project Structure ==
-
-    llmops-rag-telemetry-pipeline/
-    ├── .github/
-    │   └── workflows/
-    │       └── ci.yml              # Automated Ruff lint + Pytest CI on push/PR
-    ├── config/
-    │   └── model_pricing.json      # Externalized per-1K input/output token pricing
-    ├── data/                       # Git-ignored Medallion storage zones (.gitkeep tracked)
-    │   ├── raw/                    # Incoming synthetic RAG telemetry logs
-    │   ├── bronze/                 # Immutable raw archive with lineage envelope
-    │   ├── quarantine/             # Dead-letter queue for failed contracts
-    │   ├── silver/                 # Validated, deduplicated, PII-redacted Parquet
-    │   └── gold/                   # DuckDB warehouse + clean eval JSONL
-    ├── src/
-    │   ├── __init__.py
-    │   ├── adapters/               # Source adapter interface, dispatch, and LiteLLM mapping
-    │   ├── generate_logs.py        # Deterministic synthetic generator (SEED=42) with anomalies
-    │   ├── contracts.py            # Pydantic v2 schemas and UTC validators
-    │   ├── pii_redactor.py         # Ordered regex PII scrubber with leak-type tracking
-    │   ├── bronze.py               # Raw ingestion + metadata stamping
-    │   ├── silver.py               # Validation, DLQ routing, dedup, redaction, Parquet write
-    │   ├── gold.py                 # DuckDB SQL marts + clean eval JSONL export
-    │   ├── pipeline.py             # Single-command end-to-end CLI orchestrator
-    │   └── app.py                  # Interactive Streamlit dashboard
-    ├── tests/
-    │   ├── test_adapters.py        # LiteLLM normalization and mixed-source ingestion tests
-    │   ├── test_contracts.py       # Schema & validator unit tests
-    │   ├── test_pii_redactor.py    # PII masking & clean-text unit tests
-    │   └── test_pipeline.py        # End-to-end isolated smoke test (tmp_path)
-    ├── Dockerfile                  # Containerized runtime for Streamlit UI & CLI
-    ├── .dockerignore
-    ├── .gitignore
-    ├── pyproject.toml              # Package metadata, dependencies, Ruff & Pytest config
-    └── README.md
+# LLMOps & RAG Telemetry Audit Pipeline
+ 
+[![CI](https://github.com/Fausty099/llmops-rag-telemetry-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/Fausty099/llmops-rag-telemetry-pipeline/actions/workflows/ci.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+ 
+A containerized, Medallion-architecture pipeline that turns messy RAG (Retrieval-Augmented Generation) telemetry logs into validated, PII-redacted analytics and a clean evaluation dataset, with a Streamlit audit dashboard on top.
+ 
+<!-- Add a dashboard screenshot, then uncomment:
+![Audit dashboard](docs/dashboard.png)
+-->
+ 
+## What it does
+ 
+- Enforces Pydantic v2 data contracts on every event.
+- Sends malformed payloads to a quarantine dead-letter queue (DLQ) with error details.
+- Deduplicates retries, redacts PII and estimates token cost.
+- Builds DuckDB marts for cost, latency, RAG quality and PII.
+- Exports a high-confidence evaluation dataset for ML evaluation or fine-tuning.
+ 
+**Stack:** Python, Pydantic v2, PyArrow/Parquet, DuckDB, Pandas, Streamlit, Docker, Pytest, Ruff, GitHub Actions
+ 
+## Pipeline flow
+ 
+```text
+Raw RAG logs (data/raw/*.jsonl)
+  │
+  ▼
+Bronze: immutable JSONL + lineage
+  │
+  ▼
+Parse, normalize, validate ── invalid ──▶ Quarantine DLQ
+  │ valid
+  ▼
+Silver: Parquet
+  │
+  ▼
+Gold: DuckDB SQL
+  ├──▶ llmops_warehouse.duckdb
+  └──▶ eval_dataset.jsonl
+ 
+Streamlit dashboard reads the warehouse, DLQ and eval dataset
+```
+ 
+| Layer | Format | What happens |
+|---|---|---|
+| Bronze | JSONL | Stamps each record with `_batch_id`, `_ingested_at` and `_line_number` for full replay. Never drops malformed records. |
+| Quarantine | JSONL | Isolates invalid JSON, adapter errors and contract violations, keeping the original payload. |
+| Silver | Parquet | Normalizes LiteLLM logs, validates the schema, converts timestamps to UTC, deduplicates on `request_id`, scrubs PII and estimates spend from `config/model_pricing.json`. |
+| Gold | DuckDB + JSONL | Builds `gold_model_cost_latency`, `gold_rag_quality_audit` and `gold_pii_audit`, and exports `eval_dataset.jsonl`. |
+ 
+## Quickstart
+ 
+**Prerequisites:** Python 3.10+ (tested up to 3.12). Docker is optional.
+ 
+```bash
+git clone https://github.com/Fausty099/llmops-rag-telemetry-pipeline.git
+cd llmops-rag-telemetry-pipeline
+pip install -e ".[dev]"
+```
+ 
+Run the full pipeline (generate → bronze → silver → gold):
+ 
+```bash
+python -m src.pipeline
+```
+ 
+Or run one stage at a time:
+ 
+```bash
+python -m src.generate_logs   # Generate synthetic messy JSONL logs
+python -m src.bronze          # Archive raw logs with lineage metadata
+python -m src.silver          # Validate, quarantine, deduplicate, redact, write Parquet
+python -m src.gold            # Build DuckDB marts and export eval JSONL
+```
+ 
+Launch the dashboard:
+ 
+```bash
+streamlit run src/app.py
+```
+ 
+Open <http://localhost:8501> and click **Run Pipeline** in the sidebar to refresh the marts. You can then inspect cost and latency, RAG quality, PII leakage and quarantined records.
+ 
+### Run with Docker
+ 
+```bash
+docker build -t llmops-rag-pipeline .
+ 
+# Dashboard on port 8501
+docker run --rm -p 8501:8501 llmops-rag-pipeline
+ 
+# Or the headless CLI pipeline
+docker run --rm llmops-rag-pipeline python -m src.pipeline
+```
+ 
+## Sample run results
+ 
+> [!NOTE]
+> These results come from **synthetic data** generated by `src/generate_logs.py` (`SEED=42`). They demonstrate the pipeline and its marts, and are not findings about real models or users.
+ 
+### Record flow
+ 
+| Stage | Records |
+|---|---:|
+| Bronze ingested | 1,045 |
+| Silver written (valid, deduplicated) | 955 |
+| Duplicate retries dropped | 43 |
+| Quarantined | 47 |
+| Prompts/responses scrubbed of PII | 151 |
+| Gold eval export | 192 |
+ 
+The eval export keeps records with `had_pii = FALSE`, a thumbs up and `avg_similarity_score >= 0.75`.
+ 
+### Model cost and latency
+ 
+| Model | Requests | Tokens | Total cost (USD) | Avg latency (ms) | p95 latency (ms) |
+|---|---:|---:|---:|---:|---:|
+| gpt-4o | 253 | 339,597 | 1.5128 | 2,247.59 | 3,925.50 |
+| claude-3-5-sonnet | 169 | 219,960 | 1.3792 | 2,280.40 | 3,969.52 |
+| gpt-4o-mini | 331 | 451,885 | 0.1191 | 2,231.47 | 3,951.18 |
+| gemini-2.5-flash | 202 | 270,434 | 0.0719 | 2,415.50 | 4,023.85 |
+ 
+### Retrieval quality vs. user feedback
+ 
+| Similarity | Requests | Mean similarity | 👍 | 👎 | 👎 rate (all requests) | 👎 rate (rated only) |
+|---|---:|---:|---:|---:|---:|---:|
+| High (≥ 0.62) | 605 | 0.7912 | 353 | 53 | 8.76% | 13.1% |
+| Low (< 0.62) | 350 | 0.5357 | 37 | 202 | 57.71% | 84.5% |
+ 
+The audit mart splits requests at 0.62 to compare high and low retrieval. The eval export uses a stricter bar of 0.75.
+<!-- Add why you chose 0.62. -->
+ 
+## Using LiteLLM proxy logs
+ 
+Save one LiteLLM standard logging payload per line in `data/raw/rag_telemetry_raw.jsonl`. The same file can also hold canonical RAG telemetry events.
+ 
+> [!WARNING]
+> The full pipeline (`python -m src.pipeline`) regenerates this file. To process your own export, run the stages individually:
+>
+> ```bash
+> python -m src.bronze
+> python -m src.silver
+> python -m src.gold
+> ```
+ 
+- **Required fields:** `id` (or `request_id`), `model`, `startTime`, `endTime`, `prompt_tokens`, `completion_tokens`. Silver recognizes LiteLLM timing and identity fields automatically, or you can set `"source": "litellm"`.
+- **Mapping:** `startTime` becomes the event timestamp, and latency (ms) is calculated from both timestamps. Chat text comes from `messages` and `response`.
+- **Defaults:** unlogged text becomes an empty string, and a missing user ID becomes `anonymous`. Events without retrieval metadata get `top_k=1`, `chunks_retrieved=0` and `avg_similarity_score=0.0`.
+ 
+Include `retrieval` and `feedback` if your export has them.
+ 
+## Configuration
+ 
+Token rates live in `config/model_pricing.json`. Add or update models there without touching pipeline code.
+ 
+## Development
+ 
+```bash
+ruff check src tests
+pytest -v
+```
+ 
+GitHub Actions runs Ruff and Pytest on every push and pull request.
+ 
+## Project structure
+ 
+```text
+llmops-rag-telemetry-pipeline/
+├── .github/
+│   └── workflows/
+│       └── ci.yml              # Ruff lint + Pytest on push/PR
+├── config/
+│   └── model_pricing.json      # Per-1K input/output token pricing
+├── data/                       # Git-ignored storage zones (.gitkeep tracked)
+│   ├── raw/                    # Incoming RAG telemetry logs
+│   ├── bronze/                 # Immutable raw archive
+│   ├── quarantine/             # Dead-letter queue
+│   ├── silver/                 # Validated, deduplicated, redacted Parquet
+│   └── gold/                   # DuckDB warehouse + eval JSONL
+├── src/
+│   ├── __init__.py
+│   ├── adapters/               # Source adapter interface, dispatch, LiteLLM mapping
+│   ├── generate_logs.py        # Deterministic synthetic generator with anomalies
+│   ├── contracts.py            # Pydantic v2 schemas and UTC validators
+│   ├── pii_redactor.py         # Ordered regex PII scrubber with leak-type tracking
+│   ├── bronze.py               # Raw ingestion + metadata stamping
+│   ├── silver.py               # Validation, DLQ routing, dedup, redaction
+│   ├── gold.py                 # DuckDB marts + eval export
+│   ├── pipeline.py             # End-to-end CLI orchestrator
+│   └── app.py                  # Streamlit dashboard
+├── tests/
+│   ├── test_adapters.py        # LiteLLM normalization and mixed-source ingestion
+│   ├── test_contracts.py       # Schema and validator tests
+│   ├── test_pii_redactor.py    # PII masking and clean-text tests
+│   └── test_pipeline.py        # End-to-end smoke test (tmp_path)
+├── Dockerfile
+├── .dockerignore
+├── .gitignore
+├── pyproject.toml              # Metadata, dependencies, Ruff and Pytest config
+└── README.md
+```
+ 
+## Limitations
+ 
+- PII redaction is regex-based, so it can miss PII that doesn't match its patterns. "No PII detected" does not guarantee that a record is PII-free.
+- The sample results use synthetic data only.
+ 
+## License
+ 
+MIT
+ 
